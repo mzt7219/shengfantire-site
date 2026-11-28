@@ -31,3 +31,36 @@ python -m http.server 4173
 ```
 
 访问 `http://127.0.0.1:4173/`。
+
+## Cloudflare DNS 切换
+
+当前 `shengfantire.com` 仍由 Cloudflare 代理到原网站。要切换到 GitHub Pages，请在 Cloudflare 的 DNS 页面完成以下修改：
+
+### 根域名 `shengfantire.com`
+
+删除原有的两条 Cloudflare A 记录和两条 AAAA 记录，然后添加：
+
+- A `@` -> `185.199.108.153`
+- A `@` -> `185.199.109.153`
+- A `@` -> `185.199.110.153`
+- A `@` -> `185.199.111.153`
+
+IPv6 可选：
+
+- AAAA `@` -> `2606:50c0:8000::153`
+- AAAA `@` -> `2606:50c0:8001::153`
+- AAAA `@` -> `2606:50c0:8002::153`
+- AAAA `@` -> `2606:50c0:8003::153`
+
+以上记录先设置为 `DNS only`（灰色云朵），等待 GitHub Pages 完成域名校验和 HTTPS 证书签发。
+
+### `www.shengfantire.com`
+
+删除现有 A/AAAA 记录，添加：
+
+- CNAME `www` -> `mzt7219.github.io`
+- 代理状态：`DNS only`
+
+不要修改 MX、SPF 等邮件记录。
+
+DNS 生效后，在 GitHub 仓库 `Settings > Pages` 中确认自定义域名为 `shengfantire.com`，并启用 `Enforce HTTPS`。
