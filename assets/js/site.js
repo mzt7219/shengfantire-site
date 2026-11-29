@@ -7,7 +7,19 @@
   const BASE = window.SITE_BASE || "";
   const PRODUCTS = DATA.products || [];
   const BY_ID = new Map(PRODUCTS.map(function (product) { return [product.id, product]; }));
-  const CATEGORY_KEY = { passenger: "catPassenger", suv: "catSuv", commercial: "catCommercial" };
+  const CATEGORY_KEY = {
+    passenger: "catPassenger",
+    suv: "catSuv",
+    ev: "catEvShort",
+    runflat: "catRunflat",
+    commercial: "catCommercial",
+    "long-haul": "catTbrLongHaul",
+    regional: "catTbrRegional",
+    "light-truck": "catTbrLightTruck",
+    winter: "catTbrWinter",
+    mining: "catTbrMining",
+    bus: "catTbrBus"
+  };
   const TAG_LABEL = { ev: "EV", runflat: "RUN FLAT", at: "A/T", mt: "M/T", taxi: "TAXI" };
   const LANG_META = { zh: "zh-CN", en: "en", ru: "ru" };
   const STORE_KEY = "sf-lang";
@@ -20,13 +32,22 @@
     lang = "zh";
   }
 
-  const state = { filter: "all", q: "", size: { w: "", ar: "", r: "" } };
+  const state = { group: "all", filter: "all", q: "", size: { w: "", ar: "", r: "" } };
   const $ = function (selector, scope) { return (scope || document).querySelector(selector); };
   const $$ = function (selector, scope) { return Array.prototype.slice.call((scope || document).querySelectorAll(selector)); };
 
   function t(key) {
     const dictionary = I18N[lang] || I18N.zh || {};
-    return dictionary[key] || (I18N.zh && I18N.zh[key]) || key;
+    const value = dictionary[key] || (I18N.zh && I18N.zh[key]) || key;
+    const counts = DATA.counts || {};
+    if (typeof value !== "string") return value;
+    return value
+      .replace(/\{models\}/g, String(PRODUCTS.length))
+      .replace(/\{specs\}/g, String(DATA.specCount || PRODUCTS.reduce(function (sum, product) {
+        return sum + (product.specs || []).length;
+      }, 0)))
+      .replace(/\{passengerModels\}/g, String(counts.passengerGroup || 0))
+      .replace(/\{tbrModels\}/g, String(counts.tbrGroup || 0));
   }
 
   function escapeHtml(value) {
@@ -36,6 +57,8 @@
   }
 
   function categoryLabel(product) {
+    if (((product.tags || []).includes("runflat")) && product.group !== "tbr") return t("catRunflat");
+    if (((product.tags || []).includes("ev")) && product.group !== "tbr") return t("catEvShort");
     return t(CATEGORY_KEY[product.category] || "catPassenger");
   }
 
@@ -45,11 +68,17 @@
 
   function parseSize(value) {
     const text = String(value || "").toUpperCase().replace(/\s+/g, "");
-    let match = text.match(/^(\d{3})\/(\d{2})(?:RF|ZR|R)(\d{2})/);
+    const normalized = text.replace(/^(?:P|LT)/, "");
+    let match = normalized.match(/^(\d{1,3}(?:\.\d{1,2})?)\/(\d{2})(?:RF|ZR|R)(\d{2}(?:\.\d)?)/);
     if (match) return { w: Number(match[1]), ar: Number(match[2]), r: Number(match[3]) };
-    match = text.match(/^(\d{3})R(\d{2})/);
+    match = normalized.match(/^(\d{1,3}(?:\.\d{1,2})?)R(\d{2}(?:\.\d)?)/);
     if (match) return { w: Number(match[1]), ar: null, r: Number(match[2]) };
     return null;
+  }
+
+  function specSize(spec) {
+    if (Array.isArray(spec)) return spec[0] || "";
+    return spec && spec.size ? spec.size : "";
   }
 
   function applyI18n() {
@@ -145,9 +174,9 @@
       return '<span class="badge ' + (tag === "ev" ? "badge-accent" : "badge-tag") + '">' + TAG_LABEL[tag] + "</span>";
     }).join("");
     const sizes = (product.specs || []).slice(0, 2).map(function (row) {
-      return '<span class="size-chip">' + escapeHtml(String(row[0]).replace(/XL$/, "")) + "</span>";
+      return '<span class="size-chip">' + escapeHtml(String(specSize(row)).replace(/XL$/, "")) + "</span>";
     }).join("");
-    return '<article class="product-card">' +
+    return '<article class="product-card ' + escapeHtml(product.kind || "passenger") + '-card">' +
       '<a class="card-media" href="' + href + '" aria-label="' + escapeHtml(product.model) + '">' +
         '<img src="' + BASE + escapeHtml(product.image) + '" alt="' + escapeHtml(product.model) + ' tire" width="620" height="431" loading="lazy">' +
         '<span class="card-badges">' + badges + "</span>" +
@@ -171,7 +200,13 @@
     const grid = $("#productGrid");
     if (!grid) return;
     const params = new URLSearchParams(window.location.search);
+    state.group = params.get("group") || "all";
     state.filter = params.get("type") || "all";
+    if (state.filter !== "all") {
+      state.group = ["long-haul", "regional", "light-truck", "winter", "mining", "bus"].includes(state.filter)
+        ? "tbr"
+        : "passenger";
+    }
     state.q = params.get("q") || "";
     state.size = { w: params.get("w") || "", ar: params.get("ar") || "", r: params.get("r") || "" };
     const sizeParam = params.get("size");
@@ -185,10 +220,36 @@
     }
     const search = $("#productSearch");
     if (search) search.value = state.q;
+    const syncFilterVisibility = function () {
+      $$("[data-group-filter]").forEach(function (button) {
+        button.classList.toggle("is-active", button.getAttribute("data-group-filter") === state.group);
+      });
+      $$("[data-filter]").forEach(function (button) {
+        const categoryGroup = button.getAttribute("data-category-group") || "all";
+        button.hidden = state.group !== "all" && categoryGroup !== "all" && categoryGroup !== state.group;
+        button.classList.toggle("is-active", button.getAttribute("data-filter") === state.filter);
+      });
+    };
+    $$("[data-group-filter]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        state.group = button.getAttribute("data-group-filter") || "all";
+        const filterGroup = $("[data-filter]" + (state.filter === "all" ? "" : '[data-filter="' + state.filter + '"]'));
+        if (state.filter !== "all" && filterGroup && filterGroup.getAttribute("data-category-group") !== state.group) {
+          state.filter = "all";
+        }
+        syncFilterVisibility();
+        syncCatalogUrl();
+        renderCatalog();
+      });
+    });
     $$("[data-filter]").forEach(function (button) {
-      button.classList.toggle("is-active", button.getAttribute("data-filter") === state.filter);
       button.addEventListener("click", function () {
         state.filter = button.getAttribute("data-filter") || "all";
+        const categoryGroup = button.getAttribute("data-category-group") || "all";
+        if (state.filter !== "all" && categoryGroup !== "all") {
+          state.group = categoryGroup;
+        }
+        syncFilterVisibility();
         $$("[data-filter]").forEach(function (item) { item.classList.toggle("is-active", item === button); });
         syncCatalogUrl();
         renderCatalog();
@@ -206,13 +267,12 @@
       });
     }
     const clear = function () {
+      state.group = "all";
       state.filter = "all";
       state.q = "";
       state.size = { w: "", ar: "", r: "" };
       if (search) search.value = "";
-      $$("[data-filter]").forEach(function (item) {
-        item.classList.toggle("is-active", item.getAttribute("data-filter") === "all");
-      });
+      syncFilterVisibility();
       syncCatalogUrl();
       renderCatalog();
     };
@@ -220,12 +280,14 @@
       const button = document.getElementById(id);
       if (button) button.addEventListener("click", clear);
     });
+    syncFilterVisibility();
     renderCatalog();
   }
 
   function syncCatalogUrl() {
     if (!$("#productGrid")) return;
     const params = new URLSearchParams();
+    if (state.group !== "all") params.set("group", state.group);
     if (state.filter !== "all") params.set("type", state.filter);
     if (state.q) params.set("q", state.q);
     if (state.size.w) params.set("w", state.size.w);
@@ -236,6 +298,7 @@
   }
 
   function productMatches(product) {
+    if (state.group !== "all" && product.group !== state.group) return false;
     if (state.filter !== "all") {
       if (state.filter === "ev" || state.filter === "runflat") {
         if (!(product.tags || []).includes(state.filter)) return false;
@@ -245,13 +308,13 @@
     }
     if (state.q) {
       const haystack = [product.model, product.summary.zh, product.summary.en, product.summary.ru]
-        .concat((product.specs || []).map(function (row) { return row[0]; }))
+        .concat((product.specs || []).map(specSize))
         .join(" ").toLowerCase();
       if (!haystack.includes(state.q.toLowerCase())) return false;
     }
     if (state.size.w || state.size.ar || state.size.r) {
       const match = (product.specs || []).some(function (row) {
-        const size = parseSize(row[0]);
+        const size = parseSize(specSize(row));
         if (!size) return false;
         if (state.size.w && String(size.w) !== state.size.w) return false;
         if (state.size.ar && String(size.ar || "") !== state.size.ar) return false;
@@ -294,7 +357,7 @@
     const sets = { width: new Set(), ratio: new Set(), rim: new Set() };
     PRODUCTS.forEach(function (product) {
       (product.specs || []).forEach(function (row) {
-        const size = parseSize(row[0]);
+        const size = parseSize(specSize(row));
         if (!size) return;
         sets.width.add(size.w);
         if (size.ar) sets.ratio.add(size.ar);
@@ -308,7 +371,7 @@
       }).join("");
       select.value = current;
     };
-    fill(width, sets.width, " mm");
+    fill(width, sets.width, "");
     fill(ratio, sets.ratio, "%");
     fill(rim, sets.rim, '"');
   }
@@ -357,6 +420,14 @@
     if (summaryElement) summaryElement.textContent = summary(product);
     const categoryElement = $("#productCategory");
     if (categoryElement) categoryElement.textContent = categoryLabel(product);
+    const contextElement = $("#productContext");
+    if (contextElement && product.context) {
+      const context = product.context[lang] || product.context.zh || {};
+      const labels = (context.roads || []).concat([context.usage, context.position]).filter(Boolean);
+      contextElement.innerHTML = labels.map(function (label) {
+        return "<span>" + escapeHtml(label) + "</span>";
+      }).join("");
+    }
   }
 
   function bindSpecSearch() {
@@ -413,7 +484,7 @@
     if (!select || !list) return;
     const product = BY_ID.get(select.value);
     list.innerHTML = product ? (product.specs || []).map(function (row) {
-      return '<option value="' + escapeHtml(row[0]) + '"></option>';
+      return '<option value="' + escapeHtml(specSize(row)) + '"></option>';
     }).join("") : "";
   }
 
@@ -574,9 +645,9 @@
 
   function extractAssistantSize(text) {
     const value = String(text || "").toUpperCase();
-    let match = value.match(/(\d{3})\s*\/\s*(\d{2})\s*(?:RF|ZR|R)\s*(\d{2})/);
+    let match = value.match(/(?:P|LT)?\s*(\d{1,3}(?:\.\d{1,2})?)\s*\/\s*(\d{2})\s*(?:RF|ZR|R)\s*(\d{2}(?:\.\d)?)/);
     if (match) return { w: Number(match[1]), ar: Number(match[2]), r: Number(match[3]) };
-    match = value.match(/(\d{3})\s*R\s*(\d{2})/);
+    match = value.match(/(?:P|LT)?\s*(\d{1,3}(?:\.\d{1,2})?)\s*R\s*(\d{2}(?:\.\d)?)/);
     if (match) return { w: Number(match[1]), ar: null, r: Number(match[2]) };
     return null;
   }
@@ -584,7 +655,7 @@
   function assistantProductsBySize(size) {
     return PRODUCTS.filter(function (product) {
       return (product.specs || []).some(function (row) {
-        const parsed = parseSize(row[0]);
+        const parsed = parseSize(specSize(row));
         return parsed && parsed.w === size.w && parsed.r === size.r && (size.ar == null || parsed.ar === size.ar);
       });
     });
@@ -593,6 +664,7 @@
   function assistantProductsByCategory(category) {
     if (category === "ev") return PRODUCTS.filter(function (product) { return (product.tags || []).includes("ev"); });
     if (category === "runflat") return PRODUCTS.filter(function (product) { return (product.tags || []).includes("runflat"); });
+    if (category === "tbr") return PRODUCTS.filter(function (product) { return product.group === "tbr"; });
     return PRODUCTS.filter(function (product) { return product.category === category; });
   }
 
@@ -666,6 +738,25 @@
       assistantProductHtml(matches, t("chatCategoryResults").replace("{category}", t("catRunflat")));
       return;
     }
+    const tbrPatterns = [
+      ["long-haul", /长途|干线|long.?haul|магистраль|дальн/],
+      ["regional", /中短途|区间|regional|регион/],
+      ["light-truck", /轻卡|微卡|light.?truck|mini.?truck|лёгк.*груз|легк.*груз/],
+      ["winter", /冬季|雪地|winter|зим/],
+      ["mining", /矿山|矿区|工地|non.?road|off.?road|mining|карьер|бездорож/],
+      ["bus", /公交|客车|大巴|coach|urban.?bus|автобус/]
+    ];
+    const tbrMatch = tbrPatterns.find(function (item) { return item[1].test(lower); });
+    if (tbrMatch) {
+      const matches = assistantProductsByCategory(tbrMatch[0]);
+      const label = categoryLabel({ category: tbrMatch[0], kind: "tbr" });
+      assistantProductHtml(matches, t("chatCategoryResults").replace("{category}", label));
+      return;
+    }
+    if (/卡客车|卡车|重卡|货车|truck|bus|tbr|грузов|автобус/.test(lower)) {
+      assistantProductHtml(assistantProductsByCategory("tbr"), t("chatCategoryResults").replace("{category}", t("groupTbr")));
+      return;
+    }
     if (/轻卡|轻型商用|commercial|van|light.?truck|фургон/.test(lower)) {
       const matches = assistantProductsByCategory("commercial");
       assistantProductHtml(matches, t("chatCategoryResults").replace("{category}", t("catCommercial")));
@@ -735,8 +826,8 @@
           assistantAppendText(button.textContent.trim(), "user");
           assistantSalesResponse();
         } else {
-          const category = action === "ev" ? "ev" : "suv";
-          const introKey = category === "ev" ? "catEvShort" : "catSuv";
+          const category = action === "ev" ? "ev" : (action === "tbr" ? "tbr" : "suv");
+          const introKey = category === "ev" ? "catEvShort" : (category === "tbr" ? "groupTbr" : "catSuv");
           assistantAppendText(button.textContent.trim(), "user");
           assistantProductHtml(assistantProductsByCategory(category), t("chatCategoryResults").replace("{category}", t(introKey)));
         }
